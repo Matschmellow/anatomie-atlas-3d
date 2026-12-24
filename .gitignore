@@ -1,0 +1,6 @@
+.DS_Store
+tools/raw_*.json
+tools/extracted_structures.json
+tools/batches/
+tools/.gh_device.json
+__pycache__/

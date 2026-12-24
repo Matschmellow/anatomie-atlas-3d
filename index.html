@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AnatomieAtlas 3D — Alle Knochen, Muskeln &amp; Nerven lernen</title>
+  <link rel="stylesheet" href="./src/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./libs/three.module.min.js",
+        "three/addons/": "./libs/addons/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Navigation -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button type="button" class="btn-icon" id="toggleCatalogDrawerBtn" title="Katalog-Seitenleiste ein-/ausklappen">
+          ☰
+        </button>
+        <div class="brand">
+          <span class="brand-logo">🧬</span>
+          <div class="brand-text">
+            <span class="brand-title">AnatomieAtlas <span class="brand-3d">3D</span></span>
+            <span class="brand-sub">Knochen • Muskeln • Nerven</span>
+          </div>
+        </div>
+      </div>
+
+      <nav class="mode-tabs" aria-label="Lernmodi">
+        <button type="button" class="mode-tab active" data-mode-btn="explore">
+          <span class="tab-ico">🔬</span>
+          <span>3D-Atlas</span>
+        </button>
+        <button type="button" class="mode-tab" data-mode-btn="pinpoint">
+          <span class="tab-ico">📍</span>
+          <span>Wo liegt …?</span>
+        </button>
+        <button type="button" class="mode-tab" data-mode-btn="namequiz">
+          <span class="tab-ico">🧠</span>
+          <span>Wie heißt das?</span>
+        </button>
+        <button type="button" class="mode-tab" data-mode-btn="flashcards">
+          <span class="tab-ico">🗂️</span>
+          <span>3D-Karteikarten</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <label class="core-switch" title="Kern-Anatomie zeigt echte Knochen, Skelettmuskeln &amp; Nerven. Deaktivieren für den Komplett-Atlas mit allen 1.526 Strukturen inkl. Faszien, Schleimbeuteln, Zähnen &amp; Hirnwindungen.">
+          <input type="checkbox" id="coreOnlyToggle" checked />
+          <span class="switch-label">Kern-Anatomie</span>
+        </label>
+
+        <select id="nomenclatureSelect" class="select-compact" aria-label="Sprache der Fachbegriffe" title="Anzeige der Fachbegriffe">
+          <option value="both" selected>Deutsch + Latein</option>
+          <option value="la">Latein (Medizin)</option>
+          <option value="de">Nur Deutsch</option>
+        </select>
+
+        <button type="button" class="progress-pill-btn" id="openProgressBtn" title="Lernfortschritt &amp; Statistik öffnen">
+          <span class="prog-dot"></span>
+          <span id="topMasteryText">0/0 (0%)</span>
+        </button>
+
+        <button type="button" class="btn-icon" id="openLicenseBtn" title="Steuerung, Hilfe &amp; 3D-Lizenzhinweise">
+          ℹ️
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Workspace -->
+    <main class="workspace">
+      <!-- Left Anatomical Catalog Drawer -->
+      <aside class="catalog-drawer" id="leftCatalogDrawer">
+        <div class="catalog-header">
+          <div class="search-box">
+            <span class="search-ico">🔍</span>
+            <input
+              type="text"
+              id="catalogSearch"
+              placeholder="Knochen, Muskel oder Nerv suchen (DE / LA) …"
+              autocomplete="off"
+            />
+            <button type="button" id="clearSearchBtn" class="clear-search hidden" title="Suche leeren">✕</button>
+          </div>
+
+          <div class="sys-filter-pills">
+            <button type="button" class="sys-pill active" data-sys-filter="all">Alle</button>
+            <button type="button" class="sys-pill sys-bone" data-sys-filter="skeletal">🦴 Knochen</button>
+            <button type="button" class="sys-pill sys-muscle" data-sys-filter="muscular">💪 Muskeln</button>
+            <button type="button" class="sys-pill sys-nerve" data-sys-filter="nervous">⚡ Nerven</button>
+          </div>
+
+          <div class="catalog-subfilters">
+            <select id="filterRegion" class="select-input slim" aria-label="Körperregion filtern">
+              <option value="all">Alle Regionen</option>
+              <option value="kopf_hals">Kopf &amp; Hals</option>
+              <option value="thorax_ruecken">Brustkorb &amp; Rücken</option>
+              <option value="bauch_becken">Bauch &amp; Becken</option>
+              <option value="obere_extremitaet">Schulter, Arm &amp; Hand</option>
+              <option value="untere_extremitaet">Hüfte, Bein &amp; Fuß</option>
+            </select>
+            <select id="filterSubtype" class="select-input slim" aria-label="Strukturtyp filtern">
+              <option value="all">Alle Strukturtypen</option>
+            </select>
+          </div>
+
+          <div class="catalog-statusbar">
+            <span id="catalogCount">Lade Katalog …</span>
+            <select id="filterMastery" class="select-inline" aria-label="Lernstatus filtern">
+              <option value="all">Alle Status</option>
+              <option value="unmastered">Noch offen</option>
+              <option value="mastered">Gemeistert ✓</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="catalog-list" id="catalogList"></div>
+      </aside>
+
+      <!-- Center 3D Studio Viewport -->
+      <section class="viewport-stage" id="viewerStage">
+        <canvas id="anatomyCanvas" tabindex="0" aria-label="Interaktives 3D-Anatomiemodell"></canvas>
+
+        <!-- Progressive 3D Streaming Indicator -->
+        <div class="loading-pill" id="modelLoadingPill">
+          <span class="spinner"></span>
+          <span id="modelLoadingText">Initialisiere 3D-Anatomie …</span>
+        </div>
+
+        <!-- Floating Top-Left 3D System Layer & Opacity Mixer -->
+        <div class="layers-overlay">
+          <div class="layers-title">3D-Schichten &amp; Transparenz</div>
+
+          <div class="layer-row">
+            <label class="layer-chk">
+              <input type="checkbox" id="layerCheck_skeletal" checked />
+              <span class="layer-dot" style="background:#eab308"></span>
+              <span>Knochen</span>
+            </label>
+            <input type="range" id="layerOpacity_skeletal" min="10" max="100" value="100" class="opacity-slider bone" />
+            <span class="layer-pct" id="layerPct_skeletal">100%</span>
+          </div>
+
+          <div class="layer-row">
+            <label class="layer-chk">
+              <input type="checkbox" id="layerCheck_muscular" checked />
+              <span class="layer-dot" style="background:#f43f5e"></span>
+              <span>Muskeln</span>
+            </label>
+            <input type="range" id="layerOpacity_muscular" min="10" max="100" value="100" class="opacity-slider muscle" />
+            <span class="layer-pct" id="layerPct_muscular">100%</span>
+          </div>
+
+          <div class="layer-row">
+            <label class="layer-chk">
+              <input type="checkbox" id="layerCheck_nervous" checked />
+              <span class="layer-dot" style="background:#38bdf8"></span>
+              <span>Nerven</span>
+            </label>
+            <input type="range" id="layerOpacity_nervous" min="10" max="100" value="100" class="opacity-slider nerve" />
+            <span class="layer-pct" id="layerPct_nervous">100%</span>
+          </div>
+        </div>
+
+        <!-- Floating Bottom Camera & Dissection Dock -->
+        <div class="viewport-dock">
+          <div class="dock-group">
+            <button type="button" class="dock-btn" data-cam-view="front" title="Ansicht von vorne (Anterior)">Vorne</button>
+            <button type="button" class="dock-btn" data-cam-view="back" title="Ansicht von hinten (Posterior)">Hinten</button>
+            <button type="button" class="dock-btn" data-cam-view="left" title="Ansicht von links">Links</button>
+            <button type="button" class="dock-btn" data-cam-view="right" title="Ansicht von rechts">Rechts</button>
+            <button type="button" class="dock-btn" data-cam-view="head" title="Nahaufnahme Kopf &amp; Hals">Kopf</button>
+          </div>
+          <span class="dock-sep"></span>
+          <div class="dock-group">
+            <button type="button" class="dock-btn active" id="btnXrayToggle" title="Röntgen-Kontext: Macht umliegende Schichten bei Auswahl gläsern-transparent">
+              🩻 Röntgen-Fokus
+            </button>
+            <button type="button" class="dock-btn" id="btnPeelTool" title="Schicht-Abschäler: Klicke auf oberflächliche Muskeln, um sie abzutragen (oder Alt+Klick)">
+              ✂️ Abschälen
+            </button>
+            <button type="button" class="dock-btn" id="btnUndoHide" title="Letzte ausgeblendete Schicht zurückholen (Z)">
+              ↩
+            </button>
+            <button type="button" class="dock-btn" id="btnRestoreAll" title="Alle ausgeblendeten Schichten wiederherstellen (R)">
+              🔄 Reset <span id="hiddenCountBadge" class="hidden-badge hidden"></span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Detail & Learning Panel -->
+      <aside class="right-panel">
+        <div id="panelExplore" class="mode-panel">
+          <div id="exploreDetailContent"></div>
+        </div>
+        <div id="panelPinpoint" class="mode-panel hidden">
+          <div id="pinpointPanelContent"></div>
+        </div>
+        <div id="panelNameQuiz" class="mode-panel hidden">
+          <div id="nameQuizPanelContent"></div>
+        </div>
+        <div id="panelFlashcards" class="mode-panel hidden">
+          <div id="flashcardPanelContent"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Floating 3D Cursor Hover Badge -->
+  <div id="hoverTooltip" class="hover-tooltip hidden"></div>
+
+  <!-- Progress & Mastery Dashboard Modal -->
+  <div id="progressModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="progModalTitle">
+    <div class="modal-window">
+      <div class="modal-header">
+        <h3 id="progModalTitle">📊 Dein Anatomie-Lernfortschritt</h3>
+        <button type="button" class="btn-icon" id="closeProgressModal">✕</button>
+      </div>
+      <div class="modal-body" id="progressModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Help, Shortcuts & CC-BY-SA Attribution Modal -->
+  <div id="licenseModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="licModalTitle">
+    <div class="modal-window">
+      <div class="modal-header">
+        <h3 id="licModalTitle">ℹ️ Steuerung, Tipps &amp; Quellenangaben</h3>
+        <button type="button" class="btn-icon" id="closeLicenseModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <h4 class="modal-sec-title">3D-Steuerung &amp; Tastenkürzel</h4>
+        <div class="help-grid">
+          <div><kbd>Linke Maus ziehen</kbd> 3D-Modell frei drehen</div>
+          <div><kbd>Rechte Maus ziehen</kbd> Ansicht verschieben (Pan)</div>
+          <div><kbd>Mausrad / Pinch</kbd> Hinein- &amp; herauszoomen</div>
+          <div><kbd>Doppelklick</kbd> Direkt auf Struktur heranzoomen</div>
+          <div><kbd>Alt + Klick</kbd> Äußere Schicht abtragen (Präparation)</div>
+          <div><kbd>H</kbd> / <kbd>I</kbd> Ausgewählte Struktur ausblenden / isolieren</div>
+          <div><kbd>Z</kbd> / <kbd>R</kbd> Letzte Schicht zurück / Alle Schichten zeigen</div>
+          <div><kbd>1–4</kbd> / <kbd>Leertaste</kbd> Schnellantwort im Quiz &amp; Karteikarten</div>
+        </div>
+
+        <h4 class="modal-sec-title">Datenbestand</h4>
+        <p class="modal-text">
+          Dieses Lernsystem umfasst <strong>alle 1.526 dreidimensionalen anatomischen Strukturen</strong> (812 eindeutige anatomische Einheiten) der menschlichen Skelett-, Muskel- und Nervensysteme — jeweils mit deutschem Namen, offizieller lateinischer <em>Terminologia Anatomica</em> und deutscher Kurzbeschreibung zu Lage und Funktion.
+        </p>
+
+        <h4 class="modal-sec-title">Lizenzen &amp; Quellenangaben (Open-Source Anatomie)</h4>
+        <div class="license-box">
+          <p>Die medizinischen 3D-Modelle basieren auf folgenden Open-Source-Projekten (lokal eingebunden unter Wahrung der Lizenzbedingungen):</p>
+          <ul>
+            <li><strong>"BodyParts3D - The Database Center for Life Science - CC-BY-SA 2.1 Japan"</strong> (<a href="https://lifesciencedb.jp/bp3d/" target="_blank" rel="noopener">lifesciencedb.jp/bp3d</a>)</li>
+            <li><strong>"Z-Anatomy - The open source atlas of anatomy - CC-BY-SA 4.0"</strong> (<a href="https://www.z-anatomy.com/" target="_blank" rel="noopener">z-anatomy.com</a>)</li>
+            <li><strong>"Cranial Nerves and Foramina - by University of Dundee, CAHID - CC-BY 4.0"</strong> &amp; <strong>"Brainder / White matter"</strong> (University of Washington)</li>
+            <li>3D-Rendering: <strong>Three.js</strong> (MIT License) &amp; <strong>Draco 3D Compression</strong> (Apache License 2.0). Siehe auch <code>models/License.txt</code> und <code>NOTICE</code> im Projektordner.</li>
+          </ul>
+          <p class="disclaimer-note">Hinweis: Dieses Programm dient ausschließlich der anatomischen Bildung und Visualisierung und stellt kein Medizinprodukt zur klinischen Diagnose dar.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
