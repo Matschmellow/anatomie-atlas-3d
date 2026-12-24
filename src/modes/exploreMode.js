@@ -23,6 +23,7 @@ import {
   setSystemVisibility
 } from '../viewer/visibility.js';
 import { flyToPartKeys } from '../viewer/camera.js';
+import { isWasmReady, wasmFindNearestStructures } from '../viewer/wasmAccel.js';
 
 function esc(s) {
   return String(s || '')
@@ -121,6 +122,10 @@ export function initExploreMode() {
 
   function findSpatialNeighbors(structure, count = 5) {
     if (!structure.centroid) return [];
+    if (isWasmReady() && typeof structure._idx === 'number') {
+      const wasmRes = wasmFindNearestStructures(state.structures, structure._idx, count, state.coreOnly);
+      if (wasmRes) return wasmRes;
+    }
     const [cx, cy, cz] = structure.centroid;
     const pool = state.structures.filter(s =>
       s.id !== structure.id &&

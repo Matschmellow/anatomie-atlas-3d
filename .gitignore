@@ -3,4 +3,7 @@ tools/raw_*.json
 tools/extracted_structures.json
 tools/batches/
 tools/.gh_device.json
+.rustup/
+.cargo/
+rust-accel/target/
 __pycache__/

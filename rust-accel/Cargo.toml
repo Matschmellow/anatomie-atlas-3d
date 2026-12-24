@@ -1,0 +1,15 @@
+[package]
+name = "anatomy_accel"
+version = "1.0.0"
+edition = "2021"
+description = "Zero-dependency Rust WebAssembly SAH/Median BVH Raycaster & Fuzzy Search Engine for AnatomieAtlas 3D"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

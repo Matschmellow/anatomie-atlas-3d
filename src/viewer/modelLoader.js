@@ -1,17 +1,17 @@
-// GLTF + Draco Model Loader, Hierarchy Flattener & Spatial Bounds Registry
+// GLTF + Draco Model Loader, Static Matrix Freezer, World-AABB Cache & Rust WASM Indexer
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { state, emit } from '../state/store.js';
+import { enqueueGeometryForWasmBvh } from './wasmAccel.js';
 
 const dracoLoader = new DRACOLoader();
 dracoLoader.setDecoderPath('./draco/');
 dracoLoader.preload();
 
-// Registries keyed by `partKey` = `${systemId}::${za_name}`
-const partRegistry = new Map(); // partKey -> { partKey, systemId, zaName, node, ownMeshes: Mesh[], bounds: Box3, center: Vector3 }
-const systemParts = new Map();  // systemId -> partKey[]
-const modelRoots = new Map();   // systemId -> THREE.Group
+const partRegistry = new Map();
+const systemParts = new Map();
+const modelRoots = new Map();
 const inFlight = new Map();
 
 export function getPartEntry(partKey) {
@@ -149,8 +149,7 @@ function processLoadedSystem(root, systemId) {
     });
   });
 
-  // Detach nested structures to system root while preserving exact world transform,
-  // so hiding/isolating a parent structure never hides nested child structures!
+  // Flatten nested structures so per-structure visibility is 100% independent
   root.updateMatrixWorld(true);
   for (const node of registeredNodes) {
     if (node.userData._hadParentStructure) {
@@ -159,12 +158,14 @@ function processLoadedSystem(root, systemId) {
   }
   root.updateMatrixWorld(true);
 
-  // Assign every THREE.Mesh to its closest structure owner & setup base material
+  // Freeze static transforms & precompute world AABBs + inverse matrices + enqueue Rust WASM BVH!
   root.traverse(child => {
+    child.matrixAutoUpdate = false;
+    child.matrixWorldAutoUpdate = false;
+
     if (!child.isMesh) return;
 
     if (!child.userData.baseMaterial && child.material) {
-      // Enhance nerve visibility slightly so delicate nerve fibers read crisply in 3D
       if (systemId === 'nervous' && !Array.isArray(child.material)) {
         if (!child.material.userData?._nerveTuned) {
           child.material.roughness = Math.min(child.material.roughness ?? 0.5, 0.42);
@@ -176,19 +177,26 @@ function processLoadedSystem(root, systemId) {
 
     child.userData.pickable = true;
     child.frustumCulled = true;
+
     if (child.geometry) {
       if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
       if (!child.geometry.boundingSphere) child.geometry.computeBoundingSphere();
+
+      // Cache world-space bounding box & inverse world matrix once (eliminates per-hover matrix math!)
+      child.userData._worldBox = child.geometry.boundingBox.clone().applyMatrix4(child.matrixWorld);
+      child.userData._invWorldMatrix = child.matrixWorld.clone().invert();
+
+      // Enqueue geometry into Rust WebAssembly BVH builder
+      enqueueGeometryForWasmBvh(child.geometry);
     }
 
     const ownerKey = findAncestorPartKey(child);
     if (ownerKey) {
       child.userData.ownerPartKey = ownerKey;
       const entry = partRegistry.get(ownerKey);
-      if (entry) {
+      if (entry && child.userData._worldBox) {
         entry.ownMeshes.push(child);
-        const meshBox = new THREE.Box3().setFromObject(child);
-        entry.bounds.union(meshBox);
+        entry.bounds.union(child.userData._worldBox);
       }
     }
   });

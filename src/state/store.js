@@ -142,7 +142,9 @@ export function registerCatalog(catalogData) {
   state.structureById.clear();
   state.partKeyMap.clear();
 
-  for (const s of state.structures) {
+  for (let idx = 0; idx < state.structures.length; idx++) {
+    const s = state.structures[idx];
+    s._idx = idx;
     // Precompute normalized lowercase search string for instant filtering
     s._search = normalizeSearch(`${s.nameDe} ${s.nameLa} ${s.nameEn} ${s.descriptionDe}`);
     state.structureById.set(s.id, s);

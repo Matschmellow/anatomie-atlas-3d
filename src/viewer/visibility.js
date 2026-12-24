@@ -1,16 +1,18 @@
-// Material Ownership, X-Ray Ghost Context, Dissection Layer Peeling & Quiz Passthrough
+// Zero-Allocation Pooled Material Manager, X-Ray Ghost Context & Dissection Peeling
 import * as THREE from 'three';
 import { state, emit } from '../state/store.js';
-import { getAllPartEntries, getSystemPartKeys, ownMeshesOf } from './modelLoader.js';
+import { getAllPartEntries, getSystemPartKeys } from './modelLoader.js';
 
 const GHOST_OPACITY = 0.12;
 const ghostCache = new WeakMap();          // baseMaterial -> ghostMaterial
-const systemFadeCache = new Map();         // `${systemId}` -> WeakMap<baseMaterial, fadedMaterial>
+const systemFadeCache = new Map();         // systemId -> WeakMap<baseMaterial, fadedMaterial>
+// Zero-allocation pooled highlight materials keyed by `${colorHex}_${intensity}` -> WeakMap<baseMaterial, glowMaterial>
+// Eliminates material.clone() & dispose() shader churn during rapid mouse hovering!
+const glowPoolCache = new Map();
 
-// Current active visual overrides
-let xrayFocusPartKeys = null;              // Set<partKey> | null
-let quizReferenceSystems = null;           // Set<systemId> | null (shown as non-pickable X-ray reference!)
-let activeHighlights = new Map();          // partKey -> { color: number, intensity: number }
+let xrayFocusPartKeys = null;
+let quizReferenceSystems = null;
+let activeHighlights = new Map();
 let hoverPartKey = null;
 
 function getGhostMaterial(baseMat) {
@@ -25,46 +27,55 @@ function getGhostMaterial(baseMat) {
   return g;
 }
 
-function getSystemFadedMaterial(systemId, baseMat, opacity) {
-  if (!systemFadeCache.has(systemId)) {
-    systemFadeCache.set(systemId, new WeakMap());
+function getPooledGlowMaterial(baseMat, colorHex, intensity) {
+  const poolKey = `${colorHex}_${Math.round(intensity * 100)}`;
+  let wm = glowPoolCache.get(poolKey);
+  if (!wm) {
+    wm = new WeakMap();
+    glowPoolCache.set(poolKey, wm);
   }
-  const wm = systemFadeCache.get(systemId);
+  let m = wm.get(baseMat);
+  if (!m) {
+    m = baseMat.clone();
+    m.emissive = new THREE.Color(colorHex);
+    m.emissiveIntensity = intensity;
+    m.transparent = false;
+    m.opacity = 1.0;
+    m.depthWrite = true;
+    wm.set(baseMat, m);
+  }
+  return m;
+}
+
+function getSystemFadedMaterial(systemId, baseMat, opacity) {
+  let wm = systemFadeCache.get(systemId);
+  if (!wm) {
+    wm = new WeakMap();
+    systemFadeCache.set(systemId, wm);
+  }
   let m = wm.get(baseMat);
   if (!m) {
     m = baseMat.clone();
     wm.set(baseMat, m);
   }
-  m.transparent = opacity < 0.995;
-  m.opacity = opacity;
-  m.depthWrite = opacity >= 0.995;
-  m.needsUpdate = true;
+  const wantTrans = opacity < 0.995;
+  if (m.transparent !== wantTrans || Math.abs(m.opacity - opacity) > 0.002) {
+    m.transparent = wantTrans;
+    m.opacity = opacity;
+    m.depthWrite = !wantTrans;
+    m.needsUpdate = true;
+  }
   return m;
 }
 
-function disposeOwnedMaterial(mesh) {
-  if (mesh.userData._ownsClonedMat) {
-    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    mats.forEach(m => m.dispose());
-    mesh.userData._ownsClonedMat = false;
-  }
-}
-
-/**
- * Recomputes the exact visual & pickable state of a single partKey's meshes
- * based on system visibility, coreOnly filter, dissection hide/isolate,
- * quiz reference passthrough, X-ray ghost focus, system opacity, and highlights.
- */
 export function syncPartAppearance(partKey) {
-  const allEntries = getAllPartEntries();
-  const entry = allEntries.get(partKey);
+  const entry = getAllPartEntries().get(partKey);
   if (!entry) return;
 
   const { systemId } = entry;
   const meta = state.partKeyMap.get(partKey);
   const structure = meta?.structure;
 
-  // 1. Check visibility conditions
   const sysVisible = state.systemVisible[systemId] !== false;
   const coreAllowed = !state.coreOnly || !structure || structure.isCore || (xrayFocusPartKeys && xrayFocusPartKeys.has(partKey));
   const notHidden = !state.hiddenPartKeys.has(partKey);
@@ -83,43 +94,27 @@ export function syncPartAppearance(partKey) {
     mesh.visible = isVisible;
     if (!isVisible) continue;
 
-    // Non-target systems in Pinpoint Quiz are visible as translucent guides,
-    // and raycast passes right through them so deep bones & nerves can be clicked!
     mesh.userData.pickable = !isQuizGhostSys;
 
     const base = mesh.userData.baseMaterial;
     if (!base) continue;
 
     if (hl || isHovered) {
-      // Highlighted or hovered mesh gets a private cloned material with emissive glow
-      disposeOwnedMaterial(mesh);
-      const cloned = Array.isArray(base) ? base.map(m => m.clone()) : base.clone();
-      const list = Array.isArray(cloned) ? cloned : [cloned];
       const color = hl ? hl.color : 0xfde047;
       const intensity = hl ? hl.intensity : 0.36;
-      for (const m of list) {
-        m.emissive = new THREE.Color(color);
-        m.emissiveIntensity = intensity;
-        m.transparent = false;
-        m.opacity = 1.0;
-        m.depthWrite = true;
-        m.needsUpdate = true;
-      }
-      mesh.material = cloned;
-      mesh.userData._ownsClonedMat = true;
+      mesh.material = Array.isArray(base)
+        ? base.map(m => getPooledGlowMaterial(m, color, intensity))
+        : getPooledGlowMaterial(base, color, intensity);
       mesh.renderOrder = 2;
     } else if (isQuizGhostSys || isXrayGhosted) {
-      disposeOwnedMaterial(mesh);
       mesh.material = Array.isArray(base) ? base.map(getGhostMaterial) : getGhostMaterial(base);
       mesh.renderOrder = 1;
     } else if (sysOpacity < 0.995) {
-      disposeOwnedMaterial(mesh);
       mesh.material = Array.isArray(base)
         ? base.map(m => getSystemFadedMaterial(systemId, m, sysOpacity))
         : getSystemFadedMaterial(systemId, base, sysOpacity);
       mesh.renderOrder = 1;
     } else {
-      disposeOwnedMaterial(mesh);
       mesh.material = base;
       mesh.renderOrder = 0;
     }
@@ -182,10 +177,6 @@ export function setXrayFocus(partKeysOrNull, viewer = state.viewer) {
   syncAllAppearances(viewer);
 }
 
-/**
- * In Pinpoint Quiz, when asking for e.g. a Nerve or a Bone, other systems
- * can be turned into translucent X-ray guides that let clicks pass right through!
- */
 export function setQuizPassthroughSystems(ghostSystemIdsOrNull, viewer = state.viewer) {
   quizReferenceSystems = ghostSystemIdsOrNull && ghostSystemIdsOrNull.length
     ? new Set(ghostSystemIdsOrNull)

@@ -1,9 +1,10 @@
 // 3D Raycast Pointer Interaction, Hover Tooltip & Click Routing
 import * as THREE from 'three';
-import { state, SYSTEM_META, SIDE_LABELS, formatStructureTitle, formatStructureSubtitle } from '../state/store.js';
+import { state, emit, SYSTEM_META, SIDE_LABELS, formatStructureTitle, formatStructureSubtitle } from '../state/store.js';
 import { getPickTargets } from './modelLoader.js';
 import { setHoverPartKey, hideDissectionParts } from './visibility.js';
 import { flyToPartKeys } from './camera.js';
+import { wasmStats } from './wasmAccel.js';
 
 const CLICK_MAX_DRAG_PX = 6;
 const TAP_MAX_MOVE_PX = 12;
@@ -26,11 +27,15 @@ export function pickPartAtClientPos(clientX, clientY, viewer) {
   const rect = viewer.canvas.getBoundingClientRect();
   if (!rect.width || !rect.height) return null;
 
+  const t0 = performance.now();
   pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
   pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
   raycaster.setFromCamera(pointerNDC, viewer.camera);
   const hits = raycaster.intersectObjects(getPickTargets(), true);
+  const elapsedUs = Math.max(1, Math.round((performance.now() - t0) * 1000));
+  wasmStats.lastRaycastUs = elapsedUs;
+  emit('raycastSample', elapsedUs);
 
   for (const hit of hits) {
     if (!hit.object.visible || hit.object.userData.pickable === false) continue;

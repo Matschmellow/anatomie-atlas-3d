@@ -18,6 +18,7 @@ import {
   restoreAllDissection
 } from '../viewer/visibility.js';
 import { flyToPartKeys } from '../viewer/camera.js';
+import { isWasmReady, wasmLevenshtein } from '../viewer/wasmAccel.js';
 
 function esc(s) {
   return String(s || '')
@@ -38,6 +39,10 @@ function cleanAnatomicalAnswer(raw) {
 
 function levenshtein(a, b) {
   if (a === b) return 0;
+  if (isWasmReady()) {
+    const d = wasmLevenshtein(a, b);
+    if (d !== null) return d;
+  }
   const m = a.length, n = b.length;
   if (!m) return n;
   if (!n) return m;

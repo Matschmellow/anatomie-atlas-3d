@@ -26,12 +26,16 @@ import { initPinpointQuiz } from './modes/pinpointQuiz.js';
 import { initNameQuiz } from './modes/nameQuiz.js';
 import { initFlashcardMode } from './modes/flashcardMode.js';
 import { initModals } from './ui/modals.js';
+import { initWasmAccelerator, uploadCentroidsToWasm, wasmStats } from './viewer/wasmAccel.js';
 
 installFastRaycast();
 
 let peelToolActive = false;
 
 async function bootstrap() {
+  // 0. Kick off Rust WebAssembly BVH & Search Engine immediately in parallel!
+  const wasmReadyPromise = initWasmAccelerator();
+
   // 1. Initialize 3D WebGL2 Studio Viewer
   const viewer = createViewer('anatomyCanvas');
   state.viewer = viewer;
@@ -43,6 +47,26 @@ async function bootstrap() {
   const nameQuiz = initNameQuiz();
   const flashcards = initFlashcardMode();
   initModals();
+
+  const wasmBadge = document.getElementById('rustWasmBadge');
+  const wasmBadgeText = document.getElementById('rustWasmText');
+
+  function updateWasmBadge() {
+    if (!wasmBadge || !wasmBadgeText) return;
+    if (!wasmStats.ready) {
+      wasmBadge.classList.add('hidden');
+      return;
+    }
+    wasmBadge.classList.remove('hidden');
+    const us = wasmStats.lastRaycastUs;
+    wasmBadgeText.textContent = us > 0
+      ? `Rust WASM • ${us} µs`
+      : `Rust WASM aktiv`;
+    wasmBadge.title = `Nativer Rust-WebAssembly-BVH-Kern aktiv: ${wasmStats.indexedMeshes} 3D-Meshes (${wasmStats.bvhTriangles.toLocaleString('de-DE')} Dreiecke in ${wasmStats.bvhNodes.toLocaleString('de-DE')} BVH-Knoten indiziert)`;
+  }
+
+  on('wasmStatusChanged', updateWasmBadge);
+  on('raycastSample', updateWasmBadge);
 
   const modeControllers = {
     explore,
@@ -61,8 +85,6 @@ async function bootstrap() {
         explore.onPartClicked(partKey, hit);
       } else if (state.mode === 'pinpoint') {
         pinpoint.onPartClicked(partKey, hit);
-      } else if (state.mode === 'flashcards' && partKey) {
-        // Allow freely inspecting or rotating in flashcards
       }
     }
   });
@@ -90,7 +112,6 @@ async function bootstrap() {
       btn.classList.toggle('active', btn.dataset.modeBtn === nextMode);
     });
 
-    // Show left catalog drawer in Explore mode, collapse automatically in focused Quiz modes (toggleable anytime!)
     if (leftDrawer) {
       leftDrawer.classList.toggle('collapsed', nextMode !== 'explore');
     }
@@ -107,7 +128,6 @@ async function bootstrap() {
     btn.addEventListener('click', () => switchMode(btn.dataset.modeBtn));
   });
 
-  // Toggle Left Catalog Drawer button
   document.getElementById('toggleCatalogDrawerBtn')?.addEventListener('click', () => {
     leftDrawer?.classList.toggle('collapsed');
     setTimeout(() => viewer.onResize(), 220);
@@ -260,15 +280,20 @@ async function bootstrap() {
     const catalogJson = await catResp.json();
     registerCatalog(catalogJson);
     updateTopProgressPill();
+
+    wasmReadyPromise.then(ok => {
+      if (ok) {
+        uploadCentroidsToWasm(state.structures);
+        updateWasmBadge();
+      }
+    });
   } catch (err) {
     console.error('[main] Failed to load anatomy_catalog_de.json:', err);
   }
 
-  // Load Skeletal immediately for instant visual response (< 1s), then Muscular & Nervous!
   await loadAnatomySystem('skeletal', viewer);
   syncAllAppearances(viewer);
 
-  // Stream Muscular & Nervous right behind so all 1,526 meshes are ready!
   await Promise.all([
     loadAnatomySystem('muscular', viewer).then(() => syncAllAppearances(viewer)),
     loadAnatomySystem('nervous', viewer).then(() => syncAllAppearances(viewer))
