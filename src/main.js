@@ -71,8 +71,8 @@ async function bootstrap() {
     wasmBadge.classList.remove('hidden');
     const us = wasmStats.lastRaycastUs;
     wasmBadgeText.textContent = us > 0
-      ? `Rust WASM • ${us} µs`
-      : `Rust WASM aktiv`;
+      ? (us >= 1000 ? `WASM • ${(us / 1000).toFixed(1)} ms` : `WASM • ${us} µs`)
+      : `WASM aktiv`;
     wasmBadge.title = `Nativer Rust-WebAssembly-BVH-Kern aktiv: ${wasmStats.indexedMeshes} 3D-Meshes (${wasmStats.bvhTriangles.toLocaleString('de-DE')} Dreiecke in ${wasmStats.bvhNodes.toLocaleString('de-DE')} BVH-Knoten indiziert)`;
   }
 
@@ -262,11 +262,15 @@ async function bootstrap() {
   const loadingBar = document.getElementById('modelLoadingPill');
   const loadingText = document.getElementById('modelLoadingText');
 
+  let bootLoadingAll = true;
+
   on('loadingProgress', () => {
     const statuses = state.loadingStatus;
     const active = Object.entries(statuses).filter(([, v]) => v.loading);
     if (!active.length) {
-      loadingBar?.classList.add('hidden');
+      if (!bootLoadingAll || state.loadedSystems.size >= 3) {
+        loadingBar?.classList.add('hidden');
+      }
       return;
     }
     const labels = { skeletal: 'Skelett', muscular: 'Muskeln', nervous: 'Nerven' };
@@ -307,7 +311,13 @@ async function bootstrap() {
 
   if (quality.sequentialLoading) {
     // Old CPUs: decode one Draco model at a time and yield to the UI in between
-    const idle = () => new Promise(r => (window.requestIdleCallback || setTimeout)(r, { timeout: 600 }));
+    const idle = () => new Promise(resolve => {
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(() => resolve(), { timeout: 500 });
+      } else {
+        window.setTimeout(resolve, 40);
+      }
+    });
     await idle();
     await loadAnatomySystem('muscular', viewer);
     syncAllAppearances(viewer);
@@ -320,6 +330,8 @@ async function bootstrap() {
       loadAnatomySystem('nervous', viewer).then(() => syncAllAppearances(viewer))
     ]);
   }
+  bootLoadingAll = false;
+  loadingBar?.classList.add('hidden');
 }
 
 bootstrap();

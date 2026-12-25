@@ -1,7 +1,7 @@
 // 3D Raycast Pointer Interaction, Hover Tooltip & Click Routing
 import * as THREE from 'three';
 import { state, emit, SYSTEM_META, SIDE_LABELS, formatStructureTitle, formatStructureSubtitle } from '../state/store.js';
-import { getPickTargets } from './modelLoader.js';
+import { getPickableMeshes } from './modelLoader.js';
 import { setHoverPartKey, hideDissectionParts } from './visibility.js';
 import { flyToPartKeys } from './camera.js';
 import { wasmStats } from './wasmAccel.js';
@@ -12,16 +12,9 @@ const TAP_MAX_MS = 320;
 
 const raycaster = new THREE.Raycaster();
 const pointerNDC = new THREE.Vector2();
-
-function findOwnerPartKey(obj) {
-  let cur = obj;
-  while (cur) {
-    if (cur.userData?.ownerPartKey) return cur.userData.ownerPartKey;
-    if (cur.userData?.partKey) return cur.userData.partKey;
-    cur = cur.parent;
-  }
-  return null;
-}
+const _boxHitPt = new THREE.Vector3();
+const _aabbCandidates = [];
+const _meshHits = [];
 
 export function pickPartAtClientPos(clientX, clientY, viewer) {
   const rect = viewer.canvas.getBoundingClientRect();
@@ -32,16 +25,51 @@ export function pickPartAtClientPos(clientX, clientY, viewer) {
   pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
   raycaster.setFromCamera(pointerNDC, viewer.camera);
-  const hits = raycaster.intersectObjects(getPickTargets(), true);
+  const ray = raycaster.ray;
+  const origin = ray.origin;
+
+  // 1. Fast flat AABB filter over visible pickable meshes (zero scene-graph recursion)
+  _aabbCandidates.length = 0;
+  const meshes = getPickableMeshes();
+  for (let i = 0, len = meshes.length; i < len; i++) {
+    const m = meshes[i];
+    if (!m.visible || m.userData.pickable === false) continue;
+    const box = m.userData._worldBox;
+    if (!box) continue;
+    if (box.containsPoint(origin)) {
+      _aabbCandidates.push({ mesh: m, tMin: 0 });
+    } else if (ray.intersectBox(box, _boxHitPt) !== null) {
+      _aabbCandidates.push({ mesh: m, tMin: origin.distanceTo(_boxHitPt) });
+    }
+  }
+
+  // 2. Sort ~20–40 AABB candidates front-to-back and stop as soon as tMin >= bestDist!
+  _aabbCandidates.sort((a, b) => a.tMin - b.tMin);
+
+  let bestDist = Infinity;
+  let bestHit = null;
+  for (let i = 0, len = _aabbCandidates.length; i < len; i++) {
+    const cand = _aabbCandidates[i];
+    if (cand.tMin >= bestDist) break;
+    _meshHits.length = 0;
+    cand.mesh.raycast(raycaster, _meshHits);
+    for (let j = 0; j < _meshHits.length; j++) {
+      const h = _meshHits[j];
+      if (h.distance < bestDist) {
+        bestDist = h.distance;
+        bestHit = h;
+      }
+    }
+  }
+
   const elapsedUs = Math.max(1, Math.round((performance.now() - t0) * 1000));
   wasmStats.lastRaycastUs = elapsedUs;
   emit('raycastSample', elapsedUs);
 
-  for (const hit of hits) {
-    if (!hit.object.visible || hit.object.userData.pickable === false) continue;
-    const partKey = findOwnerPartKey(hit.object);
+  if (bestHit) {
+    const partKey = bestHit.object.userData.ownerPartKey;
     if (partKey) {
-      return { partKey, point: hit.point, distance: hit.distance };
+      return { partKey, point: bestHit.point, distance: bestHit.distance };
     }
   }
   return null;

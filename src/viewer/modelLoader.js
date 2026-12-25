@@ -52,8 +52,14 @@ export function getSystemPartKeys(systemId) {
   return systemParts.get(systemId) || [];
 }
 
+const pickableMeshes = [];
+
 export function getPickTargets() {
   return Array.from(modelRoots.values());
+}
+
+export function getPickableMeshes() {
+  return pickableMeshes;
 }
 
 export function ownMeshesOf(partKey) {
@@ -118,7 +124,8 @@ async function loadSystemOnce(systemId, viewer) {
   root.name = `system_${systemId}`;
   processLoadedSystem(root, systemId);
 
-  if (viewer.renderer?.compileAsync) {
+  const gl = viewer.renderer?.getContext?.();
+  if (viewer.renderer?.compileAsync && gl?.getExtension?.('KHR_parallel_shader_compile')) {
     try {
       await viewer.renderer.compileAsync(root, viewer.camera, viewer.scene);
     } catch {
@@ -227,6 +234,7 @@ function processLoadedSystem(root, systemId) {
       if (entry && child.userData._worldBox) {
         entry.ownMeshes.push(child);
         entry.bounds.union(child.userData._worldBox);
+        pickableMeshes.push(child);
       }
     }
   });

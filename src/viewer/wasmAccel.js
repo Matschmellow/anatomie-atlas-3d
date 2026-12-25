@@ -81,11 +81,15 @@ function scheduleFlush() {
   if (queueScheduled || !wasmExports || buildQueue.length === 0) return;
   queueScheduled = true;
 
-  const runner = window.requestIdleCallback || (cb => setTimeout(() => cb({ timeRemaining: () => 6 }), 12));
-  runner(deadline => {
+  const onIdle = deadline => {
     queueScheduled = false;
     flushBuildQueue(deadline);
-  });
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(onIdle, { timeout: 400 });
+  } else {
+    window.setTimeout(() => onIdle({ timeRemaining: () => 6 }), 12);
+  }
 }
 
 function flushBuildQueue(deadline) {

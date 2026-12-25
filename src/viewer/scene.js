@@ -30,7 +30,8 @@ export function createViewer(canvasId = 'anatomyCanvas') {
     canvas,
     antialias: profile.antialias,
     alpha: true,
-    powerPreference: 'high-performance',
+    // Avoid forcing hot discrete GPUs on old dual-GPU 15" Intel MacBook Pros in Eco mode
+    powerPreference: profile.id === 'eco' ? 'default' : 'high-performance',
     stencil: false,
     depth: true,
     preserveDrawingBuffer: false
@@ -63,12 +64,13 @@ export function createViewer(canvasId = 'anatomyCanvas') {
   };
   controls.update();
 
-  // Lighting rig scaled to the GPU: every directional light costs per-pixel shader work
+  // Lighting rig scaled to the GPU: directional lights cost per-pixel shader loop iterations
   const lights = {};
   if (profile.lightRig === 'minimal') {
-    lights.hemi = new THREE.HemisphereLight(0xeaf2ff, 0x2a241f, 1.25);
-    lights.key = new THREE.DirectionalLight(0xfffaf0, 1.35);
-    lights.back = new THREE.DirectionalLight(0xdbeafe, 0.7);
+    lights.ambient = new THREE.AmbientLight(0xffffff, 0.65);
+    lights.hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e1b18, 0.5);
+    lights.key = new THREE.DirectionalLight(0xfffaf0, 1.15);
+    lights.back = new THREE.DirectionalLight(0xdbeafe, 0.75);
     lights.key.position.set(2.5, 3.2, 3.5);
     lights.back.position.set(-1.5, 2.2, -3.2);
   } else if (profile.lightRig === 'reduced') {
@@ -116,16 +118,19 @@ export function createViewer(canvasId = 'anatomyCanvas') {
   floorRing.userData.pickable = false;
   scene.add(floorRing);
 
-  // Adaptive DPR & demand-driven animation loop
+  // Adaptive DPR & demand-driven animation loop (strictly non-reentrant!)
   let animId = null;
+  let inLoop = false;
   let needsRender = true;
   let settleFrames = 20;
+  let idleFrames = 0;
   let isInteracting = false;
+  let lastMotionTs = 0;
   let currentDprMode = 'full';
   let pageVisible = !document.hidden;
   const frameCallbacks = new Set();
 
-  // Frame-time monitor (only while moving) → lowers motion resolution on slow GPUs
+  // Frame-time monitor (only while actively rotating/dragging) → lowers motion DPR on slow GPUs
   let lastFrameTs = 0;
   let slowFrames = 0;
   let fastFrames = 0;
@@ -146,24 +151,37 @@ export function createViewer(canvasId = 'anatomyCanvas') {
     currentDprMode = mode;
   }
 
+  function scheduleLoop() {
+    if (animId === null && !inLoop && pageVisible) {
+      animId = requestAnimationFrame(loop);
+    }
+  }
+
+  function invalidate(frames = 2) {
+    needsRender = true;
+    idleFrames = 0;
+    settleFrames = Math.max(settleFrames, frames);
+    scheduleLoop();
+  }
+
   controls.addEventListener('start', () => {
     isInteracting = true;
+    lastMotionTs = performance.now();
     lastFrameTs = 0;
     if (motionDpr() < fullDpr() - 0.05) setDprMode('motion');
+    scheduleLoop();
   });
 
   controls.addEventListener('end', () => {
     isInteracting = false;
-    invalidate(profile.id === 'eco' ? 12 : 24);
+    lastMotionTs = performance.now();
+    invalidate(profile.id === 'eco' ? 12 : 20);
   });
 
-  function invalidate(frames = 2) {
-    needsRender = true;
-    settleFrames = Math.max(settleFrames, frames);
-    if (!animId && pageVisible) loop();
-  }
-
-  controls.addEventListener('change', () => invalidate(profile.id === 'eco' ? 10 : 20));
+  controls.addEventListener('change', () => {
+    lastMotionTs = performance.now();
+    invalidate(profile.id === 'eco' ? 8 : 16);
+  });
 
   function onResize() {
     const { width, height } = getViewport();
@@ -188,7 +206,7 @@ export function createViewer(canvasId = 'anatomyCanvas') {
   // Stop the GPU entirely when the tab is hidden (saves battery & fan noise on old MacBooks)
   document.addEventListener('visibilitychange', () => {
     pageVisible = !document.hidden;
-    if (!pageVisible && animId) {
+    if (!pageVisible && animId !== null) {
       cancelAnimationFrame(animId);
       animId = null;
     } else if (pageVisible) {
@@ -204,8 +222,13 @@ export function createViewer(canvasId = 'anatomyCanvas') {
     if (lastFrameTs) {
       const dt = ts - lastFrameTs;
       perfStats.fps = Math.round(1000 / Math.max(dt, 1));
-      if (dt > 38) { slowFrames++; fastFrames = 0; }
-      else if (dt < 20) { fastFrames++; slowFrames = 0; }
+      if (dt > 38) {
+        slowFrames++;
+        fastFrames = 0;
+      } else if (dt < 20) {
+        fastFrames++;
+        slowFrames = 0;
+      }
       if (slowFrames >= 8 && adaptiveMotionDpr > profile.minDynamicDpr + 0.01) {
         adaptiveMotionDpr = Math.max(profile.minDynamicDpr, adaptiveMotionDpr - 0.15);
         slowFrames = 0;
@@ -221,39 +244,49 @@ export function createViewer(canvasId = 'anatomyCanvas') {
     lastFrameTs = ts;
   }
 
-  let idleFrames = 0;
-
   function loop(ts = performance.now()) {
     animId = null;
     if (!pageVisible) return;
+    inLoop = true;
 
-    const dampingMoving = controls.update();
-    if (dampingMoving) settleFrames = Math.max(settleFrames, 2);
+    try {
+      const dampingMoving = controls.update();
+      if (dampingMoving) {
+        lastMotionTs = ts;
+        settleFrames = Math.max(settleFrames, 2);
+      }
 
-    // Snap back to crisp full DPR as soon as drag ends and damping settles
-    if (!isInteracting && settleFrames === 1 && currentDprMode !== 'full') {
-      setDprMode('full');
-      needsRender = true;
+      // Snap back to crisp full DPR once gesture + trackpad momentum + damping have settled
+      if (!isInteracting && !dampingMoving && settleFrames <= 1 && currentDprMode !== 'full') {
+        if (ts - lastMotionTs >= 180) {
+          setDprMode('full');
+          needsRender = true;
+        }
+      }
+
+      frameCallbacks.forEach(cb => cb());
+
+      const shouldRender = needsRender || settleFrames > 0;
+      if (shouldRender) {
+        if (settleFrames > 0) settleFrames--;
+        needsRender = false;
+        trackMotionPerformance(ts);
+        renderer.render(scene, camera);
+        perfStats.drawCalls = renderer.info.render.calls;
+        perfStats.triangles = renderer.info.render.triangles;
+        idleFrames = 0;
+      } else {
+        idleFrames++;
+      }
+    } finally {
+      inLoop = false;
     }
 
-    frameCallbacks.forEach(cb => cb());
-
-    const shouldRender = needsRender || settleFrames > 0;
-    if (shouldRender) {
-      if (settleFrames > 0) settleFrames--;
-      needsRender = false;
-      trackMotionPerformance(ts);
-      renderer.render(scene, camera);
-      perfStats.drawCalls = renderer.info.render.calls;
-      perfStats.triangles = renderer.info.render.triangles;
-      idleFrames = 0;
-    } else {
-      idleFrames++;
+    // Fully idle & at crisp resolution: park the loop (0% GPU / 0% CPU)
+    if (idleFrames > 30 && frameCallbacks.size === 0 && !isInteracting && currentDprMode === 'full') {
+      return;
     }
-
-    // Fully idle: park the loop (0% GPU/CPU). invalidate() or frame callbacks restart it.
-    if (idleFrames > 30 && frameCallbacks.size === 0 && !isInteracting) return;
-    animId = requestAnimationFrame(loop);
+    scheduleLoop();
   }
 
   function start() {
@@ -266,7 +299,7 @@ export function createViewer(canvasId = 'anatomyCanvas') {
     return () => frameCallbacks.delete(cb);
   }
 
-  // Wheel / pointer on canvas must wake a parked loop so OrbitControls gets updated
+  // Wheel / pointer on canvas wakes a parked loop so OrbitControls updates immediately
   const wake = () => invalidate(2);
   canvas.addEventListener('pointerdown', wake, { passive: true });
   canvas.addEventListener('wheel', wake, { passive: true });
