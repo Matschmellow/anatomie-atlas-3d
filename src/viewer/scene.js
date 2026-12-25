@@ -1,16 +1,17 @@
-// Three.js WebGL2 Studio Scene with Adaptive Retina PixelRatio & Demand-Driven Render Loop
+// Three.js Scene with Hardware Quality Profiles, Dynamic Resolution & Demand-Driven Render Loop
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { getQualityProfile } from '../perf/quality.js';
 
 export function createViewer(canvasId = 'anatomyCanvas') {
   const canvas = document.getElementById(canvasId);
   if (!canvas) throw new Error(`Canvas #${canvasId} not found`);
 
   const container = canvas.parentElement || canvas;
+  const profile = getQualityProfile();
 
   const scene = new THREE.Scene();
   scene.background = null;
-  // Disable automatic per-frame recursive matrix recalculation for static subtrees
   scene.matrixWorldAutoUpdate = true;
 
   const getViewport = () => ({
@@ -19,28 +20,35 @@ export function createViewer(canvasId = 'anatomyCanvas') {
   });
 
   const initial = getViewport();
-  const fullDpr = () => Math.min(window.devicePixelRatio || 1, 2);
-  const motionDpr = () => Math.min(window.devicePixelRatio || 1, 1.35);
+  const deviceDpr = () => window.devicePixelRatio || 1;
+  const fullDpr = () => Math.min(deviceDpr(), profile.maxDpr);
+  // Motion DPR adapts downward at runtime if the GPU can't keep up while rotating
+  let adaptiveMotionDpr = Math.min(deviceDpr(), profile.motionDpr);
+  const motionDpr = () => Math.min(adaptiveMotionDpr, fullDpr());
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias: profile.antialias,
     alpha: true,
     powerPreference: 'high-performance',
-    stencil: false
+    stencil: false,
+    depth: true,
+    preserveDrawingBuffer: false
   });
   renderer.setPixelRatio(fullDpr());
   renderer.setSize(initial.width, initial.height, false);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMapping = profile.toneMapping ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
   renderer.toneMappingExposure = 1.08;
+  renderer.shadowMap.enabled = false;
+  renderer.info.autoReset = true;
 
   const camera = new THREE.PerspectiveCamera(44, initial.width / initial.height, 0.005, 50);
   camera.position.set(0, 0.92, 2.35);
 
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
-  controls.dampingFactor = 0.065;
+  controls.dampingFactor = profile.id === 'eco' ? 0.12 : 0.065; // shorter coast-out = fewer frames on slow GPUs
   controls.enablePan = true;
   controls.enableZoom = true;
   controls.enableRotate = true;
@@ -55,19 +63,35 @@ export function createViewer(canvasId = 'anatomyCanvas') {
   };
   controls.update();
 
-  // Studio 5-point anatomical lighting rig
-  const lights = {
-    ambient: new THREE.AmbientLight(0xffffff, 0.65),
-    hemi: new THREE.HemisphereLight(0xdbeafe, 0x1e1b18, 0.45),
-    key: new THREE.DirectionalLight(0xfffaf0, 1.15),
-    fill: new THREE.DirectionalLight(0x93c5fd, 0.55),
-    rim: new THREE.DirectionalLight(0xfef08a, 0.4),
-    backKey: new THREE.DirectionalLight(0xf8fafc, 0.75)
-  };
-  lights.key.position.set(2.5, 3.2, 3.5);
-  lights.fill.position.set(-3.0, 1.8, 2.0);
-  lights.rim.position.set(0, 2.5, -3.5);
-  lights.backKey.position.set(1.5, 2.2, -3.2);
+  // Lighting rig scaled to the GPU: every directional light costs per-pixel shader work
+  const lights = {};
+  if (profile.lightRig === 'minimal') {
+    lights.hemi = new THREE.HemisphereLight(0xeaf2ff, 0x2a241f, 1.25);
+    lights.key = new THREE.DirectionalLight(0xfffaf0, 1.35);
+    lights.back = new THREE.DirectionalLight(0xdbeafe, 0.7);
+    lights.key.position.set(2.5, 3.2, 3.5);
+    lights.back.position.set(-1.5, 2.2, -3.2);
+  } else if (profile.lightRig === 'reduced') {
+    lights.ambient = new THREE.AmbientLight(0xffffff, 0.7);
+    lights.hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e1b18, 0.5);
+    lights.key = new THREE.DirectionalLight(0xfffaf0, 1.2);
+    lights.fill = new THREE.DirectionalLight(0x93c5fd, 0.55);
+    lights.backKey = new THREE.DirectionalLight(0xf8fafc, 0.85);
+    lights.key.position.set(2.5, 3.2, 3.5);
+    lights.fill.position.set(-3.0, 1.8, 2.0);
+    lights.backKey.position.set(1.5, 2.2, -3.2);
+  } else {
+    lights.ambient = new THREE.AmbientLight(0xffffff, 0.65);
+    lights.hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e1b18, 0.45);
+    lights.key = new THREE.DirectionalLight(0xfffaf0, 1.15);
+    lights.fill = new THREE.DirectionalLight(0x93c5fd, 0.55);
+    lights.rim = new THREE.DirectionalLight(0xfef08a, 0.4);
+    lights.backKey = new THREE.DirectionalLight(0xf8fafc, 0.75);
+    lights.key.position.set(2.5, 3.2, 3.5);
+    lights.fill.position.set(-3.0, 1.8, 2.0);
+    lights.rim.position.set(0, 2.5, -3.5);
+    lights.backKey.position.set(1.5, 2.2, -3.2);
+  }
 
   Object.values(lights).forEach(l => {
     l.updateMatrixWorld(true);
@@ -76,7 +100,7 @@ export function createViewer(canvasId = 'anatomyCanvas') {
   });
 
   // Floor reference ring
-  const ringGeo = new THREE.RingGeometry(0.28, 0.295, 64);
+  const ringGeo = new THREE.RingGeometry(0.28, 0.295, profile.id === 'eco' ? 40 : 64);
   ringGeo.rotateX(-Math.PI / 2);
   const ringMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
@@ -98,35 +122,48 @@ export function createViewer(canvasId = 'anatomyCanvas') {
   let settleFrames = 20;
   let isInteracting = false;
   let currentDprMode = 'full';
+  let pageVisible = !document.hidden;
   const frameCallbacks = new Set();
+
+  // Frame-time monitor (only while moving) → lowers motion resolution on slow GPUs
+  let lastFrameTs = 0;
+  let slowFrames = 0;
+  let fastFrames = 0;
+  const perfStats = { fps: 0, dpr: fullDpr(), drawCalls: 0, triangles: 0 };
+
+  function applyDpr(target) {
+    if (Math.abs(renderer.getPixelRatio() - target) > 0.02) {
+      const { width, height } = getViewport();
+      renderer.setPixelRatio(target);
+      renderer.setSize(width, height, false);
+    }
+    perfStats.dpr = target;
+  }
 
   function setDprMode(mode) {
     if (currentDprMode === mode) return;
-    const targetDpr = mode === 'motion' ? motionDpr() : fullDpr();
-    if (Math.abs(renderer.getPixelRatio() - targetDpr) > 0.05) {
-      const { width, height } = getViewport();
-      renderer.setPixelRatio(targetDpr);
-      renderer.setSize(width, height, false);
-    }
+    applyDpr(mode === 'motion' ? motionDpr() : fullDpr());
     currentDprMode = mode;
   }
 
   controls.addEventListener('start', () => {
     isInteracting = true;
-    if (fullDpr() > 1.45) setDprMode('motion');
+    lastFrameTs = 0;
+    if (motionDpr() < fullDpr() - 0.05) setDprMode('motion');
   });
 
   controls.addEventListener('end', () => {
     isInteracting = false;
-    invalidate(24);
+    invalidate(profile.id === 'eco' ? 12 : 24);
   });
 
   function invalidate(frames = 2) {
     needsRender = true;
     settleFrames = Math.max(settleFrames, frames);
+    if (!animId && pageVisible) loop();
   }
 
-  controls.addEventListener('change', () => invalidate(20));
+  controls.addEventListener('change', () => invalidate(profile.id === 'eco' ? 10 : 20));
 
   function onResize() {
     const { width, height } = getViewport();
@@ -135,19 +172,65 @@ export function createViewer(canvasId = 'anatomyCanvas') {
     currentDprMode = 'full';
     renderer.setPixelRatio(fullDpr());
     renderer.setSize(width, height, false);
+    perfStats.dpr = fullDpr();
     invalidate(4);
   }
 
-  const resizeObserver = new ResizeObserver(onResize);
+  let resizeTimer = null;
+  const debouncedResize = () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(onResize, 80);
+  };
+  const resizeObserver = new ResizeObserver(debouncedResize);
   resizeObserver.observe(container);
-  window.addEventListener('resize', onResize);
+  window.addEventListener('resize', debouncedResize);
 
-  function loop() {
-    animId = requestAnimationFrame(loop);
+  // Stop the GPU entirely when the tab is hidden (saves battery & fan noise on old MacBooks)
+  document.addEventListener('visibilitychange', () => {
+    pageVisible = !document.hidden;
+    if (!pageVisible && animId) {
+      cancelAnimationFrame(animId);
+      animId = null;
+    } else if (pageVisible) {
+      invalidate(4);
+    }
+  });
+
+  function trackMotionPerformance(ts) {
+    if (!isInteracting) {
+      lastFrameTs = 0;
+      return;
+    }
+    if (lastFrameTs) {
+      const dt = ts - lastFrameTs;
+      perfStats.fps = Math.round(1000 / Math.max(dt, 1));
+      if (dt > 38) { slowFrames++; fastFrames = 0; }
+      else if (dt < 20) { fastFrames++; slowFrames = 0; }
+      if (slowFrames >= 8 && adaptiveMotionDpr > profile.minDynamicDpr + 0.01) {
+        adaptiveMotionDpr = Math.max(profile.minDynamicDpr, adaptiveMotionDpr - 0.15);
+        slowFrames = 0;
+        currentDprMode = 'motion';
+        applyDpr(motionDpr());
+      } else if (fastFrames >= 45 && adaptiveMotionDpr < profile.motionDpr - 0.01) {
+        adaptiveMotionDpr = Math.min(profile.motionDpr, adaptiveMotionDpr + 0.1);
+        fastFrames = 0;
+        currentDprMode = 'motion';
+        applyDpr(motionDpr());
+      }
+    }
+    lastFrameTs = ts;
+  }
+
+  let idleFrames = 0;
+
+  function loop(ts = performance.now()) {
+    animId = null;
+    if (!pageVisible) return;
+
     const dampingMoving = controls.update();
     if (dampingMoving) settleFrames = Math.max(settleFrames, 2);
 
-    // Snap back to crisp full Retina DPR as soon as drag ends and damping settles
+    // Snap back to crisp full DPR as soon as drag ends and damping settles
     if (!isInteracting && settleFrames === 1 && currentDprMode !== 'full') {
       setDprMode('full');
       needsRender = true;
@@ -155,24 +238,39 @@ export function createViewer(canvasId = 'anatomyCanvas') {
 
     frameCallbacks.forEach(cb => cb());
 
-    if (!needsRender && settleFrames <= 0) return;
-    if (settleFrames > 0) settleFrames--;
-    needsRender = false;
+    const shouldRender = needsRender || settleFrames > 0;
+    if (shouldRender) {
+      if (settleFrames > 0) settleFrames--;
+      needsRender = false;
+      trackMotionPerformance(ts);
+      renderer.render(scene, camera);
+      perfStats.drawCalls = renderer.info.render.calls;
+      perfStats.triangles = renderer.info.render.triangles;
+      idleFrames = 0;
+    } else {
+      idleFrames++;
+    }
 
-    renderer.render(scene, camera);
+    // Fully idle: park the loop (0% GPU/CPU). invalidate() or frame callbacks restart it.
+    if (idleFrames > 30 && frameCallbacks.size === 0 && !isInteracting) return;
+    animId = requestAnimationFrame(loop);
   }
 
   function start() {
-    if (!animId) {
-      invalidate(10);
-      loop();
-    }
+    invalidate(10);
   }
 
   function onFrame(cb) {
     frameCallbacks.add(cb);
+    invalidate(1);
     return () => frameCallbacks.delete(cb);
   }
+
+  // Wheel / pointer on canvas must wake a parked loop so OrbitControls gets updated
+  const wake = () => invalidate(2);
+  canvas.addEventListener('pointerdown', wake, { passive: true });
+  canvas.addEventListener('wheel', wake, { passive: true });
+  canvas.addEventListener('touchstart', wake, { passive: true });
 
   return {
     scene,
@@ -182,6 +280,8 @@ export function createViewer(canvasId = 'anatomyCanvas') {
     lights,
     canvas,
     container,
+    profile,
+    perfStats,
     invalidate,
     onFrame,
     onResize,

@@ -27,19 +27,30 @@ import { initNameQuiz } from './modes/nameQuiz.js';
 import { initFlashcardMode } from './modes/flashcardMode.js';
 import { initModals } from './ui/modals.js';
 import { initWasmAccelerator, uploadCentroidsToWasm, wasmStats } from './viewer/wasmAccel.js';
+import { getQualityProfile, setQualityChoice, applyUiQualityClass } from './perf/quality.js';
 
 installFastRaycast();
+applyUiQualityClass();
 
 let peelToolActive = false;
 
 async function bootstrap() {
   // 0. Kick off Rust WebAssembly BVH & Search Engine immediately in parallel!
   const wasmReadyPromise = initWasmAccelerator();
+  const quality = getQualityProfile();
 
-  // 1. Initialize 3D WebGL2 Studio Viewer
+  // 1. Initialize 3D WebGL Viewer (hardware-adaptive quality profile)
   const viewer = createViewer('anatomyCanvas');
   state.viewer = viewer;
   viewer.start();
+
+  const qualitySelect = document.getElementById('qualitySelect');
+  if (qualitySelect) {
+    qualitySelect.value = quality.choice in { auto: 1, eco: 1, balanced: 1, high: 1 } ? quality.choice : 'auto';
+    const autoOpt = qualitySelect.querySelector('option[value="auto"]');
+    if (autoOpt) autoOpt.textContent = `⚙️ Auto (${quality.id === 'eco' ? 'Eco' : quality.id === 'balanced' ? 'Ausgewogen' : 'Hoch'})`;
+    qualitySelect.addEventListener('change', e => setQualityChoice(e.target.value));
+  }
 
   // 2. Initialize UI Modes & Modals
   const explore = initExploreMode();
@@ -294,10 +305,21 @@ async function bootstrap() {
   await loadAnatomySystem('skeletal', viewer);
   syncAllAppearances(viewer);
 
-  await Promise.all([
-    loadAnatomySystem('muscular', viewer).then(() => syncAllAppearances(viewer)),
-    loadAnatomySystem('nervous', viewer).then(() => syncAllAppearances(viewer))
-  ]);
+  if (quality.sequentialLoading) {
+    // Old CPUs: decode one Draco model at a time and yield to the UI in between
+    const idle = () => new Promise(r => (window.requestIdleCallback || setTimeout)(r, { timeout: 600 }));
+    await idle();
+    await loadAnatomySystem('muscular', viewer);
+    syncAllAppearances(viewer);
+    await idle();
+    await loadAnatomySystem('nervous', viewer);
+    syncAllAppearances(viewer);
+  } else {
+    await Promise.all([
+      loadAnatomySystem('muscular', viewer).then(() => syncAllAppearances(viewer)),
+      loadAnatomySystem('nervous', viewer).then(() => syncAllAppearances(viewer))
+    ]);
+  }
 }
 
 bootstrap();

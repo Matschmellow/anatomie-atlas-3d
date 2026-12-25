@@ -58,7 +58,7 @@ export function initExploreMode() {
     subtypeSelect.innerHTML = html;
   }
 
-  function renderCatalog() {
+  function renderCatalog(keepScroll = false) {
     if (!listContainer) return;
     const filtered = getFilteredStructures(progressStore);
     if (countBadge) {
@@ -72,6 +72,8 @@ export function initExploreMode() {
     });
 
     if (filtered.length === 0) {
+      currentFiltered = [];
+      renderedCount = 0;
       listContainer.innerHTML = `
         <div class="empty-state">
           <div class="empty-icon">🔍</div>
@@ -88,17 +90,29 @@ export function initExploreMode() {
       return;
     }
 
-    // Render sleek scrollable list
-    const selectedId = state.selectedStructureId;
-    const rowsHtml = filtered.map(s => {
-      const sys = SYSTEM_META[s.system];
-      const reg = REGION_META[s.region];
-      const mastered = progressStore.isMastered(s.id);
-      const isSelected = s.id === selectedId;
-      const title = formatStructureTitle(s, state.nomenclature);
-      const sub = formatStructureSubtitle(s, state.nomenclature);
+    // Incremental (chunked) list rendering: only build rows the user can actually see/scroll to
+    const prevScroll = listContainer.scrollTop;
+    const prevCount = renderedCount;
+    currentFiltered = filtered;
+    renderedCount = 0;
+    listContainer.innerHTML = '';
+    appendCatalogRows(keepScroll ? Math.max(CHUNK_SIZE, prevCount) : CHUNK_SIZE);
+    listContainer.scrollTop = keepScroll ? prevScroll : 0;
+  }
 
-      return `
+  const CHUNK_SIZE = 60;
+  let currentFiltered = [];
+  let renderedCount = 0;
+
+  function buildRowHtml(s, selectedId) {
+    const sys = SYSTEM_META[s.system];
+    const reg = REGION_META[s.region];
+    const mastered = progressStore.isMastered(s.id);
+    const isSelected = s.id === selectedId;
+    const title = formatStructureTitle(s, state.nomenclature);
+    const sub = formatStructureSubtitle(s, state.nomenclature);
+
+    return `
         <button type="button" class="catalog-item ${isSelected ? 'selected' : ''}" data-structure-id="${esc(s.id)}">
           <span class="cat-indicator" style="background:${sys.color}"></span>
           <div class="cat-body">
@@ -110,15 +124,45 @@ export function initExploreMode() {
             <div class="cat-meta">
               <span class="cat-tag" style="color:${sys.accentLight};background:${sys.badgeBg}">${sys.short}</span>
               <span class="cat-region">${reg ? reg.short : ''}</span>
-              ${s.paired ? `<span class="cat-paired" title="Paarig angelegt (links & rechts)">L/R</span>` : ''}
+              ${s.paired ? `<span class="cat-paired" title="Paarig angelegt (links &amp; rechts)">L/R</span>` : ''}
             </div>
           </div>
         </button>
       `;
-    }).join('');
-
-    listContainer.innerHTML = rowsHtml;
   }
+
+  function appendCatalogRows(count) {
+    if (!listContainer || renderedCount >= currentFiltered.length) return;
+    const end = Math.min(currentFiltered.length, renderedCount + count);
+    const selectedId = state.selectedStructureId;
+    let html = '';
+    for (let i = renderedCount; i < end; i++) html += buildRowHtml(currentFiltered[i], selectedId);
+    renderedCount = end;
+    listContainer.insertAdjacentHTML('beforeend', html);
+  }
+
+  // Ensure a given structure's row exists in the DOM (renders further chunks if needed)
+  function ensureRowRendered(structureId) {
+    const idx = currentFiltered.findIndex(s => s.id === structureId);
+    if (idx >= renderedCount) appendCatalogRows(idx - renderedCount + CHUNK_SIZE);
+    return idx >= 0;
+  }
+
+  // Cheap selection update: toggle classes instead of rebuilding the whole list
+  function updateSelectedRow() {
+    if (!listContainer) return;
+    listContainer.querySelectorAll('.catalog-item.selected').forEach(el => el.classList.remove('selected'));
+    const id = state.selectedStructureId;
+    if (!id) return;
+    ensureRowRendered(id);
+    listContainer.querySelector(`[data-structure-id="${CSS.escape(id)}"]`)?.classList.add('selected');
+  }
+
+  listContainer?.addEventListener('scroll', () => {
+    if (listContainer.scrollTop + listContainer.clientHeight > listContainer.scrollHeight - 400) {
+      appendCatalogRows(CHUNK_SIZE);
+    }
+  }, { passive: true });
 
   function findSpatialNeighbors(structure, count = 5) {
     if (!structure.centroid) return [];
@@ -279,7 +323,7 @@ export function initExploreMode() {
     document.getElementById('btnToggleMastered')?.addEventListener('click', () => {
       progressStore.toggleManualLearned(structure.id);
       renderDetailCard();
-      renderCatalog();
+      renderCatalog(true);
     });
 
     detailPanel.querySelectorAll('[data-neighbor-id]').forEach(chip => {
@@ -318,7 +362,7 @@ export function initExploreMode() {
     setHighlights(targetKeys, sys.hex, 0.55, state.viewer);
 
     renderDetailCard();
-    renderCatalog();
+    updateSelectedRow();
 
     // Scroll selected catalog item into view gently if present
     const row = listContainer?.querySelector(`[data-structure-id="${CSS.escape(structureId)}"]`);
@@ -340,7 +384,7 @@ export function initExploreMode() {
     clearHighlights(state.viewer);
     setXrayFocus(null, state.viewer);
     renderDetailCard();
-    renderCatalog();
+    updateSelectedRow();
   }
 
   // Event listeners for catalog controls
@@ -350,10 +394,13 @@ export function initExploreMode() {
     selectStructureInExplore(btn.dataset.structureId, null, true);
   });
 
+  let searchDebounce = null;
   searchInput?.addEventListener('input', e => {
     state.filters.search = e.target.value;
     clearSearchBtn?.classList.toggle('hidden', !state.filters.search);
-    renderCatalog();
+    // Debounce typing so slow CPUs don't re-filter on every keystroke
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => renderCatalog(), 140);
   });
 
   clearSearchBtn?.addEventListener('click', () => {
@@ -412,7 +459,7 @@ export function initExploreMode() {
 
   on('progressChanged', () => {
     if (state.mode === 'explore') {
-      renderCatalog();
+      renderCatalog(true);
     }
   });
 
@@ -432,7 +479,7 @@ export function initExploreMode() {
       } else {
         clearHighlights(state.viewer);
       }
-      renderCatalog();
+      renderCatalog(true);
       renderDetailCard();
     },
     onPartClicked(partKey) {

@@ -133,30 +133,56 @@ export function initPointerInteraction(viewer, handlers) {
     hideTooltip();
   });
 
+  const hoverThrottleMs = viewer.profile?.hoverThrottleMs || 0;
+  let lastPickTs = 0;
+  let lastTooltipKey = null;
+  let throttleTimer = null;
+
+  function processPendingMove() {
+    moveRaf = null;
+    if (!pendingMove) return;
+    const now = performance.now();
+    if (hoverThrottleMs && now - lastPickTs < hoverThrottleMs) {
+      // Re-schedule once the throttle window passes (keeps last mouse position)
+      if (!throttleTimer) {
+        throttleTimer = setTimeout(() => {
+          throttleTimer = null;
+          if (!moveRaf) moveRaf = requestAnimationFrame(processPendingMove);
+        }, hoverThrottleMs - (now - lastPickTs));
+      }
+      return;
+    }
+    lastPickTs = now;
+    const { x, y } = pendingMove;
+    pendingMove = null;
+
+    const hit = pickPartAtClientPos(x, y, viewer);
+    if (hit) {
+      setHoverPartKey(hit.partKey, viewer);
+      canvas.style.cursor = 'pointer';
+      if (hit.partKey === lastTooltipKey && tooltipEl && !tooltipEl.classList.contains('hidden')) {
+        positionTooltip(x, y);
+      } else {
+        lastTooltipKey = hit.partKey;
+        updateTooltip(hit.partKey, x, y);
+      }
+    } else {
+      setHoverPartKey(null, viewer);
+      canvas.style.cursor = 'grab';
+      lastTooltipKey = null;
+      hideTooltip();
+    }
+  }
+
   canvas.addEventListener('pointermove', e => {
     if (e.pointerType && e.pointerType !== 'mouse') return;
     if (isOrbiting && pointerDown) return;
 
     pendingMove = { x: e.clientX, y: e.clientY };
     if (moveRaf) return;
-    moveRaf = requestAnimationFrame(() => {
-      moveRaf = null;
-      if (!pendingMove) return;
-      const { x, y } = pendingMove;
-      pendingMove = null;
-
-      const hit = pickPartAtClientPos(x, y, viewer);
-      if (hit) {
-        setHoverPartKey(hit.partKey, viewer);
-        canvas.style.cursor = 'pointer';
-        updateTooltip(hit.partKey, x, y);
-      } else {
-        setHoverPartKey(null, viewer);
-        canvas.style.cursor = 'grab';
-        hideTooltip();
-      }
-    });
+    moveRaf = requestAnimationFrame(processPendingMove);
   });
+
 
   canvas.addEventListener('click', e => {
     const down = pointerDown;

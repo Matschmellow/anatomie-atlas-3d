@@ -4,15 +4,41 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { state, emit } from '../state/store.js';
 import { enqueueGeometryForWasmBvh } from './wasmAccel.js';
+import { getQualityProfile } from '../perf/quality.js';
 
 const dracoLoader = new DRACOLoader();
 dracoLoader.setDecoderPath('./draco/');
+dracoLoader.setWorkerLimit(Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1)));
 dracoLoader.preload();
 
 const partRegistry = new Map();
 const systemParts = new Map();
 const modelRoots = new Map();
 const inFlight = new Map();
+
+const useSimpleMaterials = getQualityProfile().simpleMaterials;
+const simpleMaterialCache = new Map(); // original material -> Lambert material
+
+function toSimpleMaterial(mat) {
+  if (!mat || mat.isMeshLambertMaterial || mat.isMeshBasicMaterial) return mat;
+  let simple = simpleMaterialCache.get(mat);
+  if (simple) return simple;
+  simple = new THREE.MeshLambertMaterial({
+    color: mat.color ? mat.color.clone() : new THREE.Color(0xdddddd),
+    map: mat.map || null,
+    emissive: mat.emissive ? mat.emissive.clone() : new THREE.Color(0x000000),
+    emissiveIntensity: mat.emissiveIntensity ?? 1,
+    transparent: mat.transparent,
+    opacity: mat.opacity,
+    side: mat.side,
+    vertexColors: mat.vertexColors,
+    alphaTest: mat.alphaTest
+  });
+  simple.name = mat.name;
+  simpleMaterialCache.set(mat, simple);
+  mat.dispose();
+  return simple;
+}
 
 export function getPartEntry(partKey) {
   return partRegistry.get(partKey) || null;
@@ -166,7 +192,11 @@ function processLoadedSystem(root, systemId) {
     if (!child.isMesh) return;
 
     if (!child.userData.baseMaterial && child.material) {
-      if (systemId === 'nervous' && !Array.isArray(child.material)) {
+      if (useSimpleMaterials) {
+        child.material = Array.isArray(child.material)
+          ? child.material.map(toSimpleMaterial)
+          : toSimpleMaterial(child.material);
+      } else if (systemId === 'nervous' && !Array.isArray(child.material)) {
         if (!child.material.userData?._nerveTuned) {
           child.material.roughness = Math.min(child.material.roughness ?? 0.5, 0.42);
           child.material.userData = { ...(child.material.userData || {}), _nerveTuned: true };

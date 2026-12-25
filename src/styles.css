@@ -1680,3 +1680,54 @@ kbd {
     grid-template-columns: 1fr 1fr;
   }
 }
+
+/* ==========================================================================
+   Performance: lightweight UI for old laptops (Eco / Ausgewogen profiles)
+   backdrop-filter over a live WebGL canvas forces the compositor to re-blur
+   every frame — the single most expensive UI effect on old Intel GPUs.
+   ========================================================================== */
+.catalog-list {
+  contain: content;
+  overscroll-behavior: contain;
+}
+
+.catalog-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 62px;
+}
+
+#anatomyCanvas {
+  touch-action: none;
+}
+
+html.perf-lite *,
+html.perf-lite *::before,
+html.perf-lite *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  text-shadow: none !important;
+}
+
+html.perf-lite .topbar,
+html.perf-lite .floating-toolbar,
+html.perf-lite .glass,
+html.perf-lite [class*="panel"],
+html.perf-lite [class*="drawer"],
+html.perf-lite [class*="modal"],
+html.perf-lite [class*="tooltip"],
+html.perf-lite [class*="pill"] {
+  box-shadow: none !important;
+}
+
+html.perf-lite *:not(.spinner):not([class*="spin"]) {
+  transition-duration: 0s !important;
+  animation-duration: 0s !important;
+  animation-iteration-count: 1 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
+}
